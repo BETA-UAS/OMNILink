@@ -7,7 +7,6 @@ from typing import Dict, List, Optional
 from core.config_models import VideoConfig, VideoSource
 from core.diagnostics import SuppressingLogger
 from core.video_config import (
-    MAIN_CAMERA_URLS,
     active_video_sources,
     build_ffmpeg_args,
     validate_video_config,
@@ -18,6 +17,7 @@ STARTUP_GRACE_SEC = 8.0
 STALL_TIMEOUT_SEC = 10.0
 STABLE_STREAM_SEC = 30.0
 RETRY_DELAYS_SEC = (2, 5, 10, 30)
+MAX_FAILED_CYCLES = 5
 PROCESS_STOP_DEADLINE_MS = 1500
 MAX_OUTPUT_BYTES_PER_EVENT = 65536
 
@@ -99,16 +99,12 @@ class VideoManager(QtCore.QObject):
         self._publishers = {
             self._normalize_path(source.out_path): {
                 "source": source,
-                "source_urls": (
-                    MAIN_CAMERA_URLS
-                    if self._normalize_path(source.out_path) == "cam1"
-                    and source.input_text.strip() in MAIN_CAMERA_URLS
-                    else (source.input_text.strip(),)
-                ),
+                "source_urls": (source.input_text.strip(), *source.fallback_urls),
                 "source_index": 0,
                 "process": None,
                 "retry_timer": None,
                 "retry_index": 0,
+                "failed_cycles": 0,
                 "state": "waiting",
                 "last_progress": None,
                 "started_at": 0.0,
@@ -210,7 +206,7 @@ class VideoManager(QtCore.QObject):
         if session != self._session or self._stopping or not self.is_running():
             return
         record = self._publishers.get(path)
-        if not record or record.get("process") is not None:
+        if not record or record.get("process") is not None or record.get("state") == "failed":
             return
         timer = record.get("retry_timer")
         if timer:
@@ -292,9 +288,9 @@ class VideoManager(QtCore.QObject):
             if self._stopping:
                 self._finish_stop()
             return
-        logging.warning("Camera %s publisher exited (code %d); waiting to retry", path, code)
+        logging.warning("Camera %s publisher exited (code %d)", path, code)
         record["state"] = "waiting"
-        if self._advance_main_camera_source(record):
+        if self._advance_source_url(record):
             logging.info(
                 "Camera %s switching to %s",
                 path,
@@ -306,7 +302,7 @@ class VideoManager(QtCore.QObject):
         self._emit_source_status()
 
     @staticmethod
-    def _advance_main_camera_source(record: dict) -> bool:
+    def _advance_source_url(record: dict) -> bool:
         """Try the fallback immediately; back off after both URLs fail."""
         urls = record.get("source_urls", ())
         if len(urls) < 2:
@@ -317,7 +313,23 @@ class VideoManager(QtCore.QObject):
 
     def _schedule_retry(self, path: str, session: int) -> None:
         record = self._publishers.get(path)
-        if not record or record.get("retry_timer") is not None or record.get("process") is not None:
+        if (
+            not record
+            or record.get("retry_timer") is not None
+            or record.get("process") is not None
+            or record.get("state") == "failed"
+        ):
+            return
+        record["failed_cycles"] = record.get("failed_cycles", 0) + 1
+        if record["failed_cycles"] >= MAX_FAILED_CYCLES:
+            record["state"] = "failed"
+            message = (
+                f"Camera {path} stopped after {MAX_FAILED_CYCLES} failed cycles; "
+                "restart the video service to try again"
+            )
+            logging.warning(message)
+            self.message.emit(message)
+            self._emit_source_status()
             return
         index = min(record["retry_index"], len(RETRY_DELAYS_SEC) - 1)
         delay = RETRY_DELAYS_SEC[index]
@@ -369,7 +381,17 @@ class VideoManager(QtCore.QObject):
                     if current_size >= previous_size:
                         record["published_bytes"] += current_size - previous_size
                     record["last_reported_size"] = current_size
-            elif line and not line.startswith("progress="):
+            elif line and line.partition("=")[0] not in {
+                "fps",
+                "stream_0_0_q",
+                "bitrate",
+                "total_size",
+                "out_time",
+                "dup_frames",
+                "drop_frames",
+                "speed",
+                "progress",
+            }:
                 self._noisy_log.record(f"FFmpeg {path}: {line[:500]}")
 
     def _drain_media_output(self, session: int) -> None:
@@ -402,6 +424,7 @@ class VideoManager(QtCore.QObject):
             stable_since = record.get("stable_since")
             if stable_since is not None and now - stable_since >= STABLE_STREAM_SEC:
                 record["retry_index"] = 0
+                record["failed_cycles"] = 0
 
     def _terminate_process(self, process: QtCore.QProcess) -> None:
         if process.state() == QtCore.QProcess.NotRunning:

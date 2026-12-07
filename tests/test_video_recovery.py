@@ -2,7 +2,7 @@ import logging
 
 from core.diagnostics import SuppressingLogger
 from core.video_config import MAIN_CAMERA_URLS
-from core.video_manager import VideoManager
+from core.video_manager import MAX_FAILED_CYCLES, VideoManager
 from PyQt5 import QtCore
 
 
@@ -119,6 +119,13 @@ def test_main_camera_tries_viewpro_after_mt11_then_retries(monkeypatch):
     assert retries == [("cam1", 1)]
 
 
+def test_fixed_mt11_mode_has_no_viewpro_fallback():
+    record = {"source_urls": (MAIN_CAMERA_URLS[0],), "source_index": 0}
+
+    assert not VideoManager._advance_source_url(record)
+    assert record["source_index"] == 0
+
+
 def test_delayed_kill_ignores_process_already_deleted():
     class DeletedProcess:
         def state(self):
@@ -135,4 +142,73 @@ def test_repeated_log_messages_are_suppressed_and_reported(caplog):
         assert not limiter.record("same", now=1)
         assert not limiter.record("same", now=2)
         assert limiter.record("same", now=11)
-    assert "Suppressed 2 repeated subprocess messages" in caplog.text
+    assert "Suppressed 2 subprocess messages" in caplog.text
+
+
+def test_camera_stops_retrying_at_failure_limit():
+    ensure_app()
+    manager = VideoManager()
+    manager._publishers = {"cam3": publisher_record(None)}
+    record = manager._publishers["cam3"]
+    messages = []
+    manager.message.connect(messages.append)
+
+    for cycle in range(MAX_FAILED_CYCLES):
+        manager._schedule_retry("cam3", manager._session)
+        if record["retry_timer"] is not None:
+            record["retry_timer"].stop()
+            record["retry_timer"].deleteLater()
+            record["retry_timer"] = None
+
+    assert record["state"] == "failed"
+    assert record["retry_timer"] is None
+    assert len(messages) == 1
+    manager._start_publisher("cam3", manager._session)
+    assert record["process"] is None
+
+
+def test_stable_camera_resets_failure_budget(monkeypatch):
+    ensure_app()
+    manager = VideoManager()
+    process = FakeProcess()
+    record = publisher_record(process, started_at=1.0, last_progress=99.0)
+    record.update(stable_since=40.0, retry_index=3, failed_cycles=4)
+    manager._publishers = {"cam3": record}
+    monkeypatch.setattr("core.video_manager.time.monotonic", lambda: 100.0)
+
+    manager._watch()
+
+    assert record["retry_index"] == 0
+    assert record["failed_cycles"] == 0
+
+
+def test_subprocess_log_has_global_window_limit(caplog):
+    limiter = SuppressingLogger(
+        logging.getLogger("test.log_limit"), interval_sec=30, max_messages=3
+    )
+    with caplog.at_level(logging.INFO):
+        for index in range(100):
+            limiter.record(f"unique {index}", now=0)
+        assert len(limiter._seen) == 3
+        limiter.flush()
+    assert sum("unique " in item.message for item in caplog.records) == 3
+    assert "Suppressed 97 subprocess messages" in caplog.text
+
+
+def test_ffmpeg_progress_does_not_fill_warning_log(monkeypatch):
+    ensure_app()
+    manager = VideoManager()
+
+    class OutputProcess:
+        def readAllStandardOutput(self):
+            return b"frame=20\nfps=30\nbitrate=1000kbits/s\nout_time=00:00:01\nprogress=continue\nconnection failed\n"
+
+    process = OutputProcess()
+    manager._publishers = {"cam3": publisher_record(process)}
+    recorded = []
+    monkeypatch.setattr(manager._noisy_log, "record", recorded.append)
+
+    manager._drain_publisher_output("cam3", manager._session, process)
+
+    assert recorded == ["FFmpeg cam3: connection failed"]
+    assert manager._publishers["cam3"]["state"] == "streaming"

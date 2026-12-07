@@ -8,30 +8,34 @@ from PyQt5 import QtCore
 
 
 class SuppressingLogger:
-    """Coalesce identical noisy messages and periodically report repetitions."""
+    """Bound subprocess log volume and summarize skipped messages once per window."""
 
-    def __init__(self, logger: logging.Logger, interval_sec: float = 30.0):
+    def __init__(self, logger: logging.Logger, interval_sec: float = 30.0, max_messages: int = 20):
         self.logger = logger
         self.interval_sec = interval_sec
-        self._last: Dict[str, Tuple[float, int]] = {}
+        self.max_messages = max_messages
+        self._window_started: Optional[float] = None
+        self._seen: set[str] = set()
+        self._suppressed = 0
 
     def record(self, message: str, now: Optional[float] = None) -> bool:
         now = time.monotonic() if now is None else now
-        previous_at, suppressed = self._last.get(message, (-1e9, 0))
-        if now - previous_at < self.interval_sec:
-            self._last[message] = (previous_at, suppressed + 1)
+        if self._window_started is None or now - self._window_started >= self.interval_sec:
+            self.flush()
+            self._window_started = now
+        if message in self._seen or len(self._seen) >= self.max_messages:
+            self._suppressed += 1
             return False
-        if suppressed:
-            self.logger.info("Suppressed %d repeated subprocess messages", suppressed)
         self.logger.info("%s", message)
-        self._last[message] = (now, 0)
+        self._seen.add(message)
         return True
 
     def flush(self) -> None:
-        for _message, (_at, suppressed) in list(self._last.items()):
-            if suppressed:
-                self.logger.info("Suppressed %d repeated subprocess messages", suppressed)
-        self._last.clear()
+        if self._suppressed:
+            self.logger.info("Suppressed %d subprocess messages", self._suppressed)
+        self._window_started = None
+        self._seen.clear()
+        self._suppressed = 0
 
 
 class ResourceSampler(QtCore.QObject):

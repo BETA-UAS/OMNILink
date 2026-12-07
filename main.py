@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import logging
+import os
 import signal
 import sys
 from logging.handlers import RotatingFileHandler
@@ -37,7 +38,11 @@ def setup_logging():
 
 def load_config(config_path: str = "config/settings.json") -> dict:
     try:
-        path = Path(config_path)
+        override = os.environ.get("OMNILINK_CONFIG")
+        user_config = Path.home() / ".config" / "omnilink" / "settings.json"
+        path = Path(override).expanduser() if override else Path(config_path)
+        if not override and config_path == "config/settings.json" and user_config.is_file():
+            path = user_config
         if not path.is_absolute():
             path = app_base_path() / path
         if not path.exists():

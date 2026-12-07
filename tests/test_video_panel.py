@@ -11,6 +11,7 @@ from ui.components.video_panel import (
     TAIL_CAMERA_URL,
     VideoPanel,
     aux_camera_url,
+    configured_main_camera_mode,
     migrated_aux_camera_host,
     migrated_camera_selections,
 )
@@ -106,3 +107,26 @@ def test_saved_aux_host_migration_accepts_only_supported_hosts():
         )
         == "192.168.144.25"
     )
+
+
+def test_main_camera_mode_selects_exact_input_and_auto_fallback():
+    ensure_qt_app()
+    panel = VideoPanel({}, "127.0.0.1")
+    selector = panel._source_rows[0]["source_selector"]
+
+    assert [selector.itemText(i) for i in range(selector.count())] == ["Auto", "MT11", "Viewpro"]
+    assert panel.get_sources()[0].input_text == "rtsp://192.168.144.25:8554/video1"
+    assert panel.get_sources()[0].fallback_urls == ("rtsp://192.168.144.25:554/",)
+
+    selector.setCurrentText("MT11")
+    assert panel.get_sources()[0].input_text == "rtsp://192.168.144.25:8554/video1"
+    assert panel.get_sources()[0].fallback_urls == ()
+
+    selector.setCurrentText("Viewpro")
+    assert panel.get_sources()[0].input_text == "rtsp://192.168.144.25:554/"
+    assert panel.get_sources()[0].fallback_urls == ()
+
+
+def test_configured_main_camera_mode():
+    assert configured_main_camera_mode({"video": {"main_camera_mode": "MT11"}}) == "MT11"
+    assert configured_main_camera_mode({"video": {"main_camera_mode": "invalid"}}) == "Auto"

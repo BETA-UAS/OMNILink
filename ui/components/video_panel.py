@@ -9,6 +9,13 @@ MAIN_CAMERA_URL = MAIN_CAMERA_URLS[0]
 TAIL_CAMERA_URL = "rtsp://192.168.144.26:554/"
 AUX_CAMERA_URL = "rtsp://192.168.144.25:8554/main.264"
 AUX_CAMERA_HOSTS = ("192.168.144.25", "192.168.144.26")
+MAIN_CAMERA_MODES = ("Auto", "MT11", "Viewpro")
+
+
+def configured_main_camera_mode(config: dict) -> str:
+    video = config.get("video", {})
+    mode = video.get("main_camera_mode", "Auto")
+    return mode if mode in MAIN_CAMERA_MODES else "Auto"
 
 
 def aux_camera_url(host: str) -> str:
@@ -83,6 +90,7 @@ class VideoPanel(QtWidgets.QFrame):
         self._source_rows = []
         selections = migrated_camera_selections(config)
         aux_host = migrated_aux_camera_host(config)
+        self._main_camera_mode = configured_main_camera_mode(config)
 
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(24, 18, 24, 14)
@@ -104,7 +112,9 @@ class VideoPanel(QtWidgets.QFrame):
         self.sources_layout.setSpacing(0)
         root.addLayout(self.sources_layout)
         for index, (path, name, url) in enumerate(self.SOURCES):
-            if path == "cam3":
+            if path == "cam1" and self._main_camera_mode == "Viewpro":
+                url = MAIN_CAMERA_URLS[1]
+            elif path == "cam3":
                 url = aux_camera_url(aux_host)
             self._add_source_row(selections[path], name, url, path)
             if index < len(self.SOURCES) - 1:
@@ -150,12 +160,16 @@ class VideoPanel(QtWidgets.QFrame):
         text.setSpacing(1)
         name_label = QtWidgets.QLabel(name)
         name_label.setObjectName("sourceName")
-        secondary = {"cam1": "Camera 1 · MT11 / Viewpro auto", "cam2": "Camera 2"}.get(
+        secondary = {"cam1": f"Camera 1 · {self._main_camera_mode}", "cam2": "Camera 2"}.get(
             path, source_url
         )
         url_label = QtWidgets.QLabel(secondary)
         url_label.setObjectName("sourceAddress")
-        url_label.setToolTip("\n".join(MAIN_CAMERA_URLS) if path == "cam1" else source_url)
+        url_label.setToolTip(
+            "\n".join(MAIN_CAMERA_URLS)
+            if path == "cam1" and self._main_camera_mode == "Auto"
+            else source_url
+        )
         url_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         text.addWidget(name_label)
         text.addWidget(url_label)
@@ -171,7 +185,15 @@ class VideoPanel(QtWidgets.QFrame):
         layout.addWidget(checkbox)
         layout.addWidget(text_widget, 1, QtCore.Qt.AlignVCenter)
         source_selector = None
-        if path == "cam3":
+        if path == "cam1":
+            source_selector = QtWidgets.QComboBox()
+            source_selector.setObjectName("mainCameraModeSelector")
+            source_selector.addItems(MAIN_CAMERA_MODES)
+            source_selector.setCurrentText(self._main_camera_mode)
+            source_selector.setFixedWidth(128)
+            source_selector.setToolTip("Select the Main Camera mode")
+            layout.addWidget(source_selector)
+        elif path == "cam3":
             source_selector = QtWidgets.QComboBox()
             source_selector.setObjectName("auxSourceSelector")
             source_selector.addItems(AUX_CAMERA_HOSTS)
@@ -195,7 +217,11 @@ class VideoPanel(QtWidgets.QFrame):
             }
         )
         checkbox.toggled.connect(lambda _checked: self.settings_changed.emit())
-        if source_selector is not None:
+        if path == "cam1":
+            source_selector.currentTextChanged.connect(
+                lambda mode, row=self._source_rows[-1]: self._set_main_source(row, mode)
+            )
+        elif source_selector is not None:
             source_selector.currentTextChanged.connect(
                 lambda host, row=self._source_rows[-1]: self._set_aux_source(row, host)
             )
@@ -205,6 +231,14 @@ class VideoPanel(QtWidgets.QFrame):
         row["address"] = url
         row["address_label"].setText(url)
         row["address_label"].setToolTip(url)
+        self.settings_changed.emit()
+
+    def _set_main_source(self, row: dict, mode: str) -> None:
+        row["address"] = MAIN_CAMERA_URLS[1] if mode == "Viewpro" else MAIN_CAMERA_URLS[0]
+        row["address_label"].setText(f"Camera 1 · {mode}")
+        row["address_label"].setToolTip(
+            "\n".join(MAIN_CAMERA_URLS) if mode == "Auto" else row["address"]
+        )
         self.settings_changed.emit()
 
     def output_url(self, path: str) -> str:
@@ -221,6 +255,9 @@ class VideoPanel(QtWidgets.QFrame):
                 vtype=VIDEO_TYPE_RTSP,
                 input_text=row["address"],
                 out_path=row["path"],
+                fallback_urls=(MAIN_CAMERA_URLS[1],)
+                if row["path"] == "cam1" and row["source_selector"].currentText() == "Auto"
+                else (),
             )
             for row in self._source_rows
         ]
@@ -237,9 +274,11 @@ class VideoPanel(QtWidgets.QFrame):
             return
         streaming = sum(value == "streaming" for value in statuses.values())
         waiting = sum(value in {"waiting", "starting"} for value in statuses.values())
-        self.lbl_source_health.setText(
-            f"{streaming} streaming · {waiting} waiting for source"
-            if waiting
-            else f"{streaming} sources streaming"
-        )
+        failed = sum(value == "failed" for value in statuses.values())
+        parts = [f"{streaming} streaming"]
+        if waiting:
+            parts.append(f"{waiting} waiting for source")
+        if failed:
+            parts.append(f"{failed} retry limit reached")
+        self.lbl_source_health.setText(" · ".join(parts))
         self.lbl_source_health.setVisible(True)

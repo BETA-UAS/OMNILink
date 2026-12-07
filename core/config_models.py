@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import List
+from typing import List, Tuple
 
 
 @dataclass
@@ -26,6 +26,7 @@ class VideoSource:
     vtype: str
     input_text: str
     out_path: str
+    fallback_urls: Tuple[str, ...] = ()
 
 
 @dataclass

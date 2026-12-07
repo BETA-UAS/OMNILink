@@ -15,7 +15,7 @@ X264_PARAMS = (
 )
 
 RTSP_IO_TIMEOUT_US = 5_000_000
-FFMPEG_PROGRESS_INTERVAL_SEC = 1
+FFMPEG_PROGRESS_INTERVAL_SEC = 3
 
 
 def looks_like_rtsp(url: str) -> bool:
@@ -66,13 +66,14 @@ def validate_video_config(config: VideoConfig, check_tools: bool = True) -> Opti
         used_paths.add(out_path)
 
         if source.vtype == VIDEO_TYPE_RTSP:
-            input_text = source.input_text.strip()
+            for url in (source.input_text, *source.fallback_urls):
+                input_text = url.strip()
 
-            if not input_text:
-                return f"RTSP input kosong untuk {out_path}"
+                if not input_text:
+                    return f"RTSP input kosong untuk {out_path}"
 
-            if not looks_like_rtsp(input_text):
-                return f"RTSP input harus rtsp:// untuk {out_path}"
+                if not looks_like_rtsp(input_text):
+                    return f"RTSP input harus rtsp:// untuk {out_path}"
 
         else:
             return f"Tipe video tidak valid untuk {out_path}: {source.vtype}"
@@ -99,6 +100,8 @@ def build_ffmpeg_args(
         "-loglevel",
         "warning",
         "-nostats",
+        "-stats_period",
+        str(FFMPEG_PROGRESS_INTERVAL_SEC),
         "-progress",
         "pipe:1",
         "-fflags",
