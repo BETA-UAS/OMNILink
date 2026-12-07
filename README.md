@@ -14,7 +14,7 @@ OMNILink adalah aplikasi desktop Linux untuk menyalurkan video RTSP dan telemetr
 Gunakan tag rilis agar setiap perangkat memakai revisi yang sama:
 
 ```bash
-git clone --branch loadguard-2026-12-07 --depth 1 https://github.com/BETA-UAS/OMNILink.git omnilink
+git clone --branch loadguard-2026-12-07.1 --depth 1 https://github.com/BETA-UAS/OMNILink.git omnilink
 cd omnilink
 ALLOW_SYSTEM_CHANGES=1 ./setup.sh
 ./.venv/bin/python main.py

@@ -42,7 +42,17 @@ def test_update_keeps_device_config_and_replaces_appimage_only_after_build(tmp_p
     run("git", "push", "-u", "origin", "master", cwd=source)
     run("git", "tag", "loadguard-test", cwd=source)
     run("git", "push", "origin", "loadguard-test", cwd=source)
-    run("git", "clone", "--branch", "loadguard-test", str(origin), str(client), cwd=tmp_path)
+    run(
+        "git",
+        "clone",
+        "--depth",
+        "1",
+        "--branch",
+        "loadguard-test",
+        origin.as_uri(),
+        str(client),
+        cwd=tmp_path,
+    )
 
     (source / "release.txt").write_text("next release\n", encoding="utf-8")
     run("git", "add", ".", cwd=source, env=env)

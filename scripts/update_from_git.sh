@@ -61,7 +61,7 @@ if [[ -z "${current_branch}" ]]; then
   if git show-ref --verify --quiet refs/heads/master; then
     git switch master
   else
-    git switch --track -c master origin/master
+    git switch -c master origin/master
   fi
 elif [[ "${current_branch}" != "master" ]]; then
   echo "Current branch is ${current_branch}; switch to master before updating." >&2

@@ -1,5 +1,10 @@
 # Changelog
 
+## loadguard-2026-12-07.1 — 2026-12-07
+
+- Memperbaiki updater saat checkout berasal dari clone dangkal pada tag rilis.
+- Memverifikasi pembaruan dari clone dangkal melalui pengujian otomatis.
+
 ## loadguard-2026-12-07 — 2026-12-07
 
 ### Perubahan
